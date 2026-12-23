@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from . import llm, prompts
+from . import board, llm, prompts
 from .courses import Problem
 from .store import row, rows
 
@@ -40,6 +40,7 @@ def turn(section_id: str, said: str, history: list[dict]) -> dict:
 
 # ---- drawing -------------------------------------------------------------------------------------------------
 
+KINDS = ("circle", "box", "line", "arrow", "text", "path")
 COLORS = ("ink", "blue", "red", "yellow", "green", "pink")
 SKETCH = f"""You draw on a whiteboard 900 wide and 560 high (0,0 is top left), for a learner, in the order a teacher would draw it.
 Reply with one mark per line and nothing else. The first line is "title: ..." (under 8 words). Then 9 to 18 marks, each exactly one of:
@@ -50,20 +51,32 @@ arrow X Y X2 Y2 color
 text X Y SIZE color the words
 path color [fill] M 10 10 Q 50 5 90 10
 - Draw the real thing so it is recognizable (a cell, a cup, a hill with a ball), big and bold, using the whole board. Paths use only M L C Q Z and numbers, for outlines and curves.
-- Label what matters beside its thing, never on top of another mark. text: under 5 words, SIZE 30 to 40, X is its left end. Keep 30 of margin at every edge.
+- Label what matters beside its thing, never on top of another mark. text: under 5 words, SIZE 30 to 40, X is its left end. Keep 30 of margin at every edge, and leave a clear strip of board beside each thing for its words.
 - color: ink for outlines and labels; blue, red, yellow, green, pink to tell things apart. fill adds a soft tint.
+- Plan first, silently. Write one drawing, once: never start over, correct yourself or explain.
 - It must be correct. No emoji."""
 
 
 def read_sketch(text: str) -> dict:
-    """The lines a model wrote, as marks. Anything that isn't one of the six is left out."""
+    """
+    The lines a model wrote, as marks. Anything that isn't one of the six is left out. A model sometimes starts over
+    (a new title, or a sentence such as "Let me redo that") and the two drawings would land on top of each other, so
+    each start is kept apart and the last whole one is used.
+    """
     title, marks = "", []
+    tries: list[tuple[str, list]] = []
     for line in text.replace("`", "").splitlines():
         w = line.strip().lstrip("-* ").split()
         if not w:
             continue
         k = w[0].lower().rstrip(":")
-        if k == "title":
+        if k not in KINDS and k != "title" and len(w) > 2 and marks:  # a sentence, so whatever follows is a new try
+            tries.append((title, marks))
+            marks = []
+        elif k == "title":
+            if marks:
+                tries.append((title, marks))
+                marks = []
             title = " ".join(w[1:])
         elif k in ("circle", "box", "line", "arrow"):
             n = {"circle": ("x", "y", "r"), "box": ("x", "y", "w", "h")}.get(k, ("x", "y", "x2", "y2"))
@@ -77,7 +90,9 @@ def read_sketch(text: str) -> dict:
             while rest and rest[0].lower() in (*COLORS, "fill", "[fill]"):
                 opts.append(rest.pop(0).lower().strip("[]"))
             marks.append({"kind": "path", "color": next((x for x in opts if x in COLORS), "ink"), "fill": "fill" in opts, "d": " ".join(rest)})
-    return {"title": title, "marks": marks}
+    tries.append((title, marks))
+    whole = [t for t in tries if len(t[1]) >= 5] or [max(tries, key=lambda t: len(t[1]))]
+    return {"title": whole[-1][0] or title, "marks": whole[-1][1]}
 
 
 def clean_sketch(out: dict) -> dict | None:
@@ -103,7 +118,7 @@ def clean_sketch(out: dict) -> dict | None:
             marks.append({**base, "d": str(m["d"]).strip()})
         elif k == "text" and str(m.get("text") or "").strip():
             marks.append({**base, "text": str(m["text"]).strip()[:48], "size": num(m.get("size"), 16, 44, 26)})
-    return {"title": str(out.get("title") or "").strip()[:80], "marks": marks} if len(marks) >= 3 else None
+    return board.tidy({"title": str(out.get("title") or "").strip()[:80], "marks": marks}) if len(marks) >= 3 else None
 
 
 def sketch(section_id: str, what: str) -> dict:

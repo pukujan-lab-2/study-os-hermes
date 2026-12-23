@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from engine import classroom, courses, essay, film, ingest, label, llm, mastery, media, play, progress, quiz, services, store, tutor, voice  # noqa: E402
+from engine import board, classroom, courses, essay, film, ingest, label, llm, mastery, media, play, progress, quiz, services, store, tutor, voice  # noqa: E402
 
 QUIZ = {
     "objectives": [
@@ -528,6 +528,56 @@ class Media(Case):
         self.assertTrue(llm.strict(media.FILM_SCHEMA)["properties"]["scenes"]["items"]["additionalProperties"] is False)
         with self.assertRaises(services.ServiceError):
             voice.hear(b"not a wav")
+
+    def test_a_drawing_started_over_is_one_drawing(self):
+        one = "title: First\ncircle 400 280 150 blue\nbox 20 20 90 60 ink\nline 10 10 60 60 ink\ntext 30 400 30 ink Raindrop\narrow 20 300 250 280 yellow\n"
+        two = one.replace("First", "Second").replace("150", "160")
+        for between in ("", "Let me redo that more clearly:\n", "\n\n"):
+            k = tutor.clean_sketch(tutor.read_sketch(one + between + two))
+            self.assertEqual((k["title"], len(k["marks"])), ("Second", 5))
+        # A restart that stops short doesn't replace the whole drawing, and a word before the drawing is ignored.
+        self.assertEqual(tutor.read_sketch("Here is the drawing you asked for\n" + one + "title: Third\ncircle 1 1 5 ink\n")["title"], "First")
+        self.assertEqual(len(tutor.read_sketch(one)["marks"]), 5)
+
+    def test_words_on_the_board_keep_clear(self):
+        def text(t, x, y, size=32):
+            return {"kind": "text", "x": x, "y": y, "size": size, "color": "ink", "fill": False, "text": t}
+
+        def line(kind, x, y, x2, y2):
+            return {"kind": kind, "x": x, "y": y, "x2": x2, "y2": y2, "color": "ink", "fill": False}
+
+        def rect(x, y, w, h):
+            return {"kind": "box", "x": x, "y": y, "w": w, "h": h, "color": "ink", "fill": False}
+
+        def tangled(marks):
+            words = [m for m in marks if m["kind"] == "text"]
+            ink = [board.points(m) for m in marks if m["kind"] != "text"]
+            boxes = [board.box(m) for m in words]
+            return (
+                sum(board._overlap(a, b) > 1 for i, a in enumerate(boxes) for b in boxes[i + 1 :])
+                + sum(board._hits(b, p) > 0 for b in boxes for p in ink)
+                + sum(b[0] < 0 or b[1] < 0 or b[2] > 900 or b[3] > 560 for b in boxes)
+            )
+
+        candle = [rect(230, 300, 200, 220), line("arrow", 40, 322, 300, 322), text("Melted wax pool", 40, 322, 30), rect(560, 140, 260, 330)]
+        crowded = [*candle, text("flame burns wax gas", 400, 110), text("wick zoom", 600, 110), text("candle body", 440, 360), text("narrow gaps pull wax up", 640, 300)]
+        self.assertGreater(tangled(crowded), 3)
+        out = board.tidy({"title": "x", "marks": crowded})["marks"]
+        self.assertEqual(tangled(out), 0)
+        # Every word is still there, the things haven't moved, and the pointer still points at the pool.
+        self.assertEqual(sorted(" ".join(m["text"] for m in out if m["kind"] == "text").split()), sorted(" ".join(m["text"] for m in crowded if m["kind"] == "text").split()))
+        self.assertEqual([m for m in out if m["kind"] == "box"], [m for m in crowded if m["kind"] == "box"])
+        self.assertEqual([(m["x2"], m["y2"]) for m in out if m["kind"] == "arrow"], [(300, 322)])
+        # What is already clear is left exactly where it was; a ray that bounces near some words is not a pointer.
+        fine = [rect(100, 200, 200, 200), text("cup", 340, 300), line("arrow", 350, 60, 640, 400), line("line", 640, 400, 350, 480), text("bounces", 665, 420)]
+        kept = board.tidy({"title": "x", "marks": fine})["marks"]
+        self.assertEqual([{k: v for k, v in m.items() if k != "w" or m["kind"] != "text"} for m in kept], fine)
+        # Too long for the board: two lines. Written twice in one place: once. On the left and on the right: both.
+        self.assertEqual([m["text"] for m in board.tidy({"title": "x", "marks": [rect(10, 10, 60, 60), text("blue: plenty of air, hottest", 560, 230)]})["marks"][1:]], ["blue: plenty", "of air, hottest"])
+        self.assertEqual(len(board.tidy({"title": "x", "marks": [text("White sunlight", 30, 60), text("Sunlight (white)", 32, 90), rect(400, 300, 50, 50)]})["marks"]), 2)
+        self.assertEqual(len(board.tidy({"title": "x", "marks": [text("air flows in", 40, 290), text("air flows in", 600, 360), rect(400, 300, 50, 50)]})["marks"]), 3)
+        for d in ("M", "M 1", "Z Z", "M 1 2 C 3 4", "l 5 5 5 5 q 1 2 3 4 z 9 9", "M 0 0 L 1e3 2"):
+            board.points({"kind": "path", "d": d})
 
     def test_an_essay_gets_feedback_and_a_shuffled_pair(self):
         text = "Water moves through the thin skin of a cell. " * 10

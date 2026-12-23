@@ -712,12 +712,12 @@ function Board({ sketch, busy }) {
     if (m.kind === 'circle') return [tint && h('circle', { ...tint, cx: m.x, cy: m.y, r: m.r }), h('circle', { ...shape, cx: m.x, cy: m.y, r: m.r })]
     if (m.kind === 'box') return [tint && h('rect', { ...tint, x: m.x, y: m.y, width: m.w, height: m.h, rx: 10 }), h('rect', { ...shape, x: m.x, y: m.y, width: m.w, height: m.h, rx: 10 })]
     if (m.kind === 'path') return [tint && h('path', { ...tint, d: m.d }), h('path', { ...shape, d: m.d })]
-    if (m.kind === 'text') return h('text', { className: 'so-ink', style: { '--s': `${m.s}s`, '--d': `${m.len}s`, fill: color }, x: Math.min(m.x, 880 - m.text.length * m.size * 0.47), y: m.y, fontSize: m.size }, m.text)
+    if (m.kind === 'text') return h('text', { className: 'so-ink', style: { '--s': `${m.s}s`, '--d': `${m.len}s`, fill: color }, x: m.w ? m.x : Math.min(m.x, 880 - m.text.length * m.size * 0.47), y: m.y, fontSize: m.size, ...(m.w ? { textLength: m.w, lengthAdjust: 'spacingAndGlyphs' } : {}) }, m.text)
     const a = Math.atan2(m.y2 - m.y, m.x2 - m.x)
     const tip = k => `${m.x2 - 17 * Math.cos(a + k)} ${m.y2 - 17 * Math.sin(a + k)}`
     return [h('path', { ...shape, d: `M${m.x} ${m.y} L${m.x2} ${m.y2}` }), m.kind === 'arrow' && h('path', { className: 'so-stroke', pathLength: 1, style: { '--s': `${m.s + m.len * 0.8}s`, '--d': '.22s', stroke: color }, d: `M${tip(0.45)} L${m.x2} ${m.y2} L${tip(-0.45)}` })]
   }
-  return h('figure.so-board', h('svg', { key: sketch ? sketch.title + sketch.marks.length : 'none', viewBox: '0 0 900 560', role: 'img', 'aria-label': sketch ? `Drawing: ${sketch.title}` : 'Whiteboard' },
+  return h('figure.so-board', h('svg', { key: sketch ? JSON.stringify(sketch.marks) : 'none', viewBox: '0 0 900 560', role: 'img', 'aria-label': sketch ? `Drawing: ${sketch.title}` : 'Whiteboard' },
     h('defs', h('filter', { id: 'so-hand', x: '-5%', y: '-5%', width: '110%', height: '110%' }, h('feTurbulence', { type: 'fractalNoise', baseFrequency: '.013', numOctaves: 2, seed: 4, result: 'n' }), h('feDisplacementMap', { in: 'SourceGraphic', in2: 'n', scale: 7 }))),
     h('g', { filter: 'url(#so-hand)', fill: 'none', strokeWidth: 4.5, strokeLinecap: 'round', strokeLinejoin: 'round' }, marks.filter(m => m.kind !== 'text').map((m, i) => h('g', { key: i }, line(m, i)))),
     h('g', marks.filter(m => m.kind === 'text').map((m, i) => h('g', { key: i }, line(m, i))))),
@@ -736,6 +736,7 @@ function Talk({ ctx, section, onChange }) {
   const orb = useRef(null)
   const turns = useRef([])
   const run = useRef(0)
+  const pen = useRef(0) // only the newest drawing asked for is shown
   const open = useRef(null)
   const end = useRef(null)
   const add = t => { turns.current = [...turns.current, t]; setLog(turns.current) }
@@ -753,8 +754,9 @@ function Talk({ ctx, section, onChange }) {
       if (mine !== run.current) return
       add({ who: 'tutor', text: r.say })
       if (r.draw) {
+        const hand = ++pen.current
         setDrawing(true)
-        ctx.rest(`/sections/${section.id}/sketch`, { method: 'POST', body: { what: r.draw }, timeoutMs: 120000 }).then(setSketch).catch(() => {}).finally(() => setDrawing(false))
+        ctx.rest(`/sections/${section.id}/sketch`, { method: 'POST', body: { what: r.draw }, timeoutMs: 120000 }).then(x => { if (hand === pen.current) setSketch(x) }).catch(() => {}).finally(() => { if (hand === pen.current) setDrawing(false) })
       }
       if (r.quiz) setQuiz(true)
       setState('speaking')
